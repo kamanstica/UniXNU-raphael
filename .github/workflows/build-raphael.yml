@@ -478,20 +478,3 @@ jobs:
           done
           echo "--- DXE.dsc.inc tail ---"; tail -n 5 "$DEV/DXE.dsc.inc"
           echo "--- DXE.inc tail ---"; tail -n 5 "$DEV/DXE.inc"
-
-      - name: Register the UniXNU/DarwinBoot drivers in the raphael device dir
-        run: |
-          DEV=uefi/Platforms/SurfaceDuo1Pkg/Device/xiaomi-raphael
-          # The vendored aloha-guacamole.patch only registers the UniXNU/DarwinBoot
-          # components under Device/oneplus-guacamole; xiaomi-raphael ships its own
-          # DXE.dsc.inc/DXE.inc, so without this the FV carries no UniXNU menu and
-          # Mu falls straight through to its device-recovery page.
-          for inf in AndromedaPkg/Driver/ShengBootMemoryDxe/ShengBootMemoryDxe.inf \
-                     UniXNUPkg/Application/UniXNU/UniXNU.inf \
-                     UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf \
-                     DarwinBootPkg/Driver/DarwinBoot.inf; do
-            grep -qF "$inf" "$DEV/DXE.dsc.inc" || echo "$inf" >> "$DEV/DXE.dsc.inc"
-            grep -qF "$inf" "$DEV/DXE.inc" || echo "INF $inf" >> "$DEV/DXE.inc"
-          done
-          echo "--- DXE.dsc.inc tail ---"; tail -n 5 "$DEV/DXE.dsc.inc"
-          echo "--- DXE.inc tail ---"; tail -n 5 "$DEV/DXE.inc"
