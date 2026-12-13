@@ -1,0 +1,186 @@
+name: build-raphael-fast
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the prebuilt SM8150 kernel (artifact from an earlier run)
+        uses: actions/download-artifact@v4
+        with:
+          name: raphael-kernel
+          path: inputs/raphael
+          run-id: 49130946900
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Checkout UniXNU driver (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: b6ae99c17194e6a18fd819d3148e69fe405e91fc
+          path: unixnu
+          submodules: recursive
+        continue-on-error: true
+
+      - name: Fetch any submodule whose pinned commit is gone
+        run: |
+          # A submodule can be force-pushed upstream, which leaves the pinned
+          # commit unfetchable ("not our ref") and kills the whole checkout.
+          # Fall back to the submodule's default branch for those.  The only
+          # one seen so far is drivers/NativeMetal, which the iOS 16 sweet
+          # route does not build at all (it is the iOS 18 Metal path).
+          cd unixnu
+          git submodule foreach --recursive 'git fetch --depth 1 origin "$1" || true' -- || true
+          git submodule foreach --recursive '
+            want=$(git ls-tree HEAD "$sm_path" | awk "{print \$3}")
+            if [ -n "$want" ] && ! git cat-file -e "$want^{commit}" 2>/dev/null; then
+              echo "::warning::submodule $sm_path: $want is unreachable, using origin/HEAD"
+              git fetch --depth 1 origin HEAD && git checkout -q FETCH_HEAD
+            fi
+          ' || true
+          git submodule status --recursive | head -40
+
+      - name: Checkout Project Aloha UEFI (SM8150)
+        uses: actions/checkout@v4
+        with:
+          repository: Project-Aloha/mu_aloha_platforms
+          # Full 40-char SHA: a short SHA is not fetchable by `git fetch <sha>`.
+          ref: 0b79812897177e9fdd1fb8cb02f05f5338322541
+          path: uefi
+          submodules: recursive
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Host tools (EDK2 + UniXNU driver)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build uuid-dev bison flex nasm iasl gcc g++ python3-dev clang lld llvm mtools unzip zip
+          # UniXNU builds the firmware with EDK II's CLANGPDB tool chain and
+          # looks for clang / lld-link / llvm-lib / llvm-rc on PATH. Ubuntu
+          # ships them version-suffixed under /usr/lib/llvm-*/bin, so link the
+          # bare names the EDK II tools_def.txt expects.
+          for t in clang lld-link llvm-lib llvm-rc; do
+            if command -v "$t" >/dev/null 2>&1; then echo "have $t"; continue; fi
+            cand=$(ls /usr/lib/llvm-*/bin/"$t" /usr/bin/"$t"-* 2>/dev/null | sort -V | tail -1)
+            if [ -n "$cand" ]; then sudo ln -sf "$cand" "/usr/local/bin/$t"; echo "linked $t -> $cand"; else echo "MISSING $t"; fi
+          done
+          command -v clang lld-link llvm-lib llvm-rc
+          pip install -r unixnu/requirements.txt || true
+
+      - name: Apply the SM8150 patches (vendored in this repo)
+        run: |
+          # NOTE: `git -C <dir> apply` resolves the patch path relative to <dir>,
+          # so the paths must walk back up to the repo-root patches/ directory.
+          git -C unixnu apply ../patches/unixnu-guacamole.patch
+          git -C uefi apply ../patches/aloha-guacamole.patch
+          # drivers/DarwinBoot is a SUBMODULE OF UniXNU, not of the Aloha tree
+          git -C unixnu/drivers/DarwinBoot apply ../../../patches/darwinboot-guacamole.patch
+          # Bring-up diagnostics (upstream 2026-11-04): the UniXNU menu shows
+          # which DarwinBoot step failed, and DarwinBoot records it in a
+          # volatile variable the menu reads back.
+          git -C unixnu apply ../patches/unixnu-diag.patch
+          git -C unixnu/drivers/DarwinBoot apply ../../../patches/darwinboot-diag.patch
+          # Kernel window: Mu's ConvertPages refuses one AllocatePages that
+          # spans several free memory-map entries, and a run found by RunEnd()
+          # is exactly such a chain.  Reserve the window one entry at a time,
+          # then prefer a window below 4 GiB.  Both are needed on a 6 GiB
+          # raphael, whose largest free UEFI run is exactly 0x140000000 +
+          # 0xc0000000 (see board.toml owned_memory_size).
+          git -C unixnu/drivers/DarwinBoot apply ../../../patches/darwinboot-window-split.patch
+          git -C unixnu/drivers/DarwinBoot apply ../../../patches/darwinboot-window-below4g.patch
+          if [ "${{ inputs.variant || 'full' }}" = "bootshim_upstream" ]; then
+            git -C uefi checkout -- BootShim/BootShim.S
+            echo "variant: BootShim.S reverted to upstream (no DTB-pointer store)"
+          fi
+
+      - name: Fetch raphael DTB (real android-raphael.dtb shipped by Aloha)
+        run: bash scripts/get-raphael-dtb.sh
+
+      - name: Fetch iPhone X (D22AP) base ADT (auto from public IPSW)
+        run: bash scripts/get-base-d22ap.sh
+
+      - name: Fetch the prebuilt BaseCrypto driver (Mu external dependency)
+        run: |
+          # Platforms/AndromedaPkg/Andromeda.dsc.inc unconditionally includes
+          # $(SHARED_CRYPTO_PATH)/Driver/Bin/CryptoDriver.inc.dsc. Upstream gets it
+          # from CryptoPkg/Binaries/BaseCryptoDriver_ext_dep.json (a web ext_dep);
+          # the edk2 stuart tooling is not used here, so fetch it by hand into the
+          # folder name the ext_dep would have created (<name>_extdep).
+          DEST=uefi/MU_BASECORE/CryptoPkg/Binaries/edk2-basecrypto-driver-bin_extdep
+          mkdir -p "$DEST"
+          curl -sL -o /tmp/cryptobin.zip \
+            https://github.com/microsoft/mu_crypto_release/releases/download/v1.1.3/Mu_CryptoBin_v1_1_3.zip
+          unzip -q -o /tmp/cryptobin.zip -d "$DEST"
+          ls -l "$DEST/Driver/Bin/CryptoDriver.inc.dsc"
+
+      - name: Register the UniXNU/DarwinBoot drivers in the raphael device dir
+        run: |
+          DEV=uefi/Platforms/SurfaceDuo1Pkg/Device/xiaomi-raphael
+          # The vendored aloha-guacamole.patch only registers the UniXNU/DarwinBoot
+          # components under Device/oneplus-guacamole; xiaomi-raphael ships its own
+          # DXE.dsc.inc/DXE.inc, so without this the FV carries no UniXNU menu and
+          # Mu falls straight through to its device-recovery page.
+          for inf in AndromedaPkg/Driver/ShengBootMemoryDxe/ShengBootMemoryDxe.inf \
+                     UniXNUPkg/Application/UniXNU/UniXNU.inf \
+                     UniXNUPkg/Driver/UniXNUDxe/UniXNUDxe.inf \
+                     DarwinBootPkg/Driver/DarwinBoot.inf; do
+            grep -qF "$inf" "$DEV/DXE.dsc.inc" || echo "$inf" >> "$DEV/DXE.dsc.inc"
+            grep -qF "$inf" "$DEV/DXE.inc" || echo "INF $inf" >> "$DEV/DXE.inc"
+          done
+          echo "--- DXE.dsc.inc tail ---"; tail -n 5 "$DEV/DXE.dsc.inc"
+          echo "--- DXE.inc tail ---"; tail -n 5 "$DEV/DXE.inc"
+
+      - name: Build the UEFI firmware volume (SM8150 + xiaomi-raphael device)
+        env:
+          # Mu's BaseTools build with -Wall -Werror and its older sources trip
+          # gcc-13 warnings (e.g. EfiRom.c "assignment discards 'const'
+          # qualifier"). BaseTools' header.makefile appends $(EXTRA_OPTFLAGS)
+          # last to both CFLAGS and CXXFLAGS, so exporting it demotes those
+          # warnings back to warnings on modern Ubuntu runners.
+          EXTRA_OPTFLAGS: "-Wno-error"
+        run: python3 scripts/build-firmware.py
+
+      - name: Build the FAT payload (kernel + raphael ADT)
+        run: python3 scripts/build-payload.py
+
+      - name: Pack the Android boot image
+        run: python3 scripts/build-bootimg.py
+
+      - name: Dump build logs on failure
+        if: failure()
+        run: |
+          echo "=== build logs ==="
+          ls -la out/raphael/logs/ 2>/dev/null || echo "(no logs dir)"
+          for f in out/raphael/logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "----- $f -----"
+            tail -n 60 "$f"
+          done
+
+      - name: Upload build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: out/raphael/logs/
+          if-no-files-found: ignore
+
+      - name: Report
+        run: cat out/raphael/boot/boot.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: boot-raphael.img
+          path: out/raphael/boot/boot-raphael.img
+          if-no-files-found: error
