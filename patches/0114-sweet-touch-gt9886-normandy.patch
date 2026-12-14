@@ -451,7 +451,7 @@ index 03defe6..41d52a0 100644
  	}
  	touch_gpio(90, 0, 0, 0, true, true); /* board digital power enable */
  	touch_wait(10); /* conservative rail settling; not a DT timing value */
-@@ -605,17 +832,129 @@ touch_thread(void *arg, wait_result_t result)
+@@ -605,17 +832,121 @@ touch_thread(void *arg, wait_result_t result)
  	if (st.dead || goodix == fts) {
  		printf("SWEET TOUCH: no unique supported IC (goodix=%d fts=%d dead=%d); stopping\n",
  		    goodix, fts, st.dead);
@@ -464,7 +464,8 @@ index 03defe6..41d52a0 100644
 +	return true;
 +}
 +
-+static int diag_derr, diag_perr, diag_derr2, diag_perr2;
++static int diag_derr, diag_perr;
++static uint32_t diag_irq14, diag_sda, diag_scl, diag_vdd, diag_avdd;
 +static bool
 +touch_raphael_start(void)
 +{
@@ -478,41 +479,33 @@ index 03defe6..41d52a0 100644
 +	 * pull-up, reset held low while the load switches turn on. 16 mA and
 +	 * pull-up follow the DT tp_active state.
 +	 */
-+	touch_gpio(b->irq, 0, 3, 7, false, false);
-+	touch_gpio(b->reset, 0, 3, 7, true, false);
++	touch_gpio(b->irq, 0, 0, 3, true, false); /* hold INT low to latch 0x5d */
++	touch_gpio(b->reset, 0, 3, 3, true, false);
 +	touch_gpio(RAPHAEL_VDD_GPIO, 0, 0, 0, true, true);
 +	touch_gpio(RAPHAEL_AVDD_GPIO, 0, 0, 0, true, true);
 +	touch_wait(300); /* DT goodix,power-on-delay-us = 300000 */
 +	touch_gpio(b->sda, b->i2c_mux, 0, 0, false, false); /* qup19, 2 mA, no pull */
 +	touch_gpio(b->scl, b->i2c_mux, 0, 0, false, false);
-+	/* Vendor goodix_hw_reset (Normandy): low 2 ms, high, wait 100 ms. */
-+	touch_gpio(b->reset, 0, 3, 7, true, false);
++	/* Vendor goodix_hw_reset (Normandy) with INT low to select 0x5d. */
++	touch_gpio(b->reset, 0, 3, 3, true, false);
 +	touch_wait(2);
-+	touch_gpio(b->reset, 0, 3, 7, true, true);
-+	touch_wait(300);
++	touch_gpio(b->reset, 0, 3, 3, true, true);
++	touch_wait(10);
++	touch_gpio(b->irq, 0, 3, 3, false, false);
++	touch_wait(100);
 +	st.probing = true;
 +	int derr = touch_nor_doze_off();
 +	int perr = touch_nor_probe();
 +	diag_derr = derr;
 +	diag_perr = perr;
 +	if (!st.dead && perr) {
-+		uint32_t dfs = touch_rd(st.gcc, b->rcg + 0x14u);
-+		touch_wr(st.gcc, b->rcg + 0x14u, dfs & ~1u);
-+		uint32_t cfg = touch_rd(st.gcc, b->rcg + 4u);
-+		cfg = (cfg & ~(0x371fu | (1u << 20))) | 1u;
-+		touch_wr(st.gcc, b->rcg + 4u, cfg);
-+		touch_wr(st.gcc, b->rcg, touch_rd(st.gcc, b->rcg) | 1u);
-+		(void)touch_wait_clear(st.gcc, b->rcg, 1u);
-+		st.clk_sel = 0;
-+		(void)touch_se_init();
-+		touch_gpio(b->reset, 0, 3, 7, true, false);
-+		touch_wait(2);
-+		touch_gpio(b->reset, 0, 3, 7, true, true);
-+		touch_wait(300);
-+		derr = touch_nor_doze_off();
-+		perr = touch_nor_probe();
-+		diag_derr2 = derr;
-+		diag_perr2 = perr;
++		uint8_t tmp[16];
++		(void)touch_read(0x14, NOR_VERSION_REG, true, tmp, sizeof(tmp));
++		diag_irq14 = st.irq_status;
++		diag_sda = touch_rd(st.gpio, TOUCH_GPIO_IO(b->sda));
++		diag_scl = touch_rd(st.gpio, TOUCH_GPIO_IO(b->scl));
++		diag_vdd = touch_rd(st.gpio, TOUCH_GPIO_IO(RAPHAEL_VDD_GPIO));
++		diag_avdd = touch_rd(st.gpio, TOUCH_GPIO_IO(RAPHAEL_AVDD_GPIO));
 +	}
 +	st.probing = false;
 +	if (st.dead || perr) {
@@ -564,10 +557,9 @@ index 03defe6..41d52a0 100644
 +	if (fail) {
 +		const struct touch_board *b = st.b;
 +		for (unsigned k = 0; k < 60u; ++k) {
-+			printf("=== TOUCH FAIL=%d[%u] dfsr0=%#x cfg=%#x dfs=%#x d1=%d p1=%d d2=%d p2=%d irq=%#x ===\n",
-+			    fail, k, touch_rd(st.gcc, b->rcg + 0x1cu), touch_rd(st.gcc, b->rcg + 4u),
-+			    touch_rd(st.gcc, b->rcg + 0x14u), diag_derr, diag_perr,
-+			    diag_derr2, diag_perr2, st.irq_status);
++			printf("=== TOUCH FAIL=%d[%u] d=%d p=%d irq=%#x irq14=%#x sda=%#x scl=%#x v=%#x av=%#x ===\n",
++			    fail, k, diag_derr, diag_perr, st.irq_status, diag_irq14,
++			    diag_sda, diag_scl, diag_vdd, diag_avdd);
 +			touch_wait(2000);
 +		}
 +		goto out;
