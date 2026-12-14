@@ -451,7 +451,7 @@ index 03defe6..41d52a0 100644
  	}
  	touch_gpio(90, 0, 0, 0, true, true); /* board digital power enable */
  	touch_wait(10); /* conservative rail settling; not a DT timing value */
-@@ -605,17 +832,138 @@ touch_thread(void *arg, wait_result_t result)
+@@ -605,17 +832,127 @@ touch_thread(void *arg, wait_result_t result)
  	if (st.dead || goodix == fts) {
  		printf("SWEET TOUCH: no unique supported IC (goodix=%d fts=%d dead=%d); stopping\n",
  		    goodix, fts, st.dead);
@@ -464,8 +464,9 @@ index 03defe6..41d52a0 100644
 +	return true;
 +}
 +
-+static int diag_derr, diag_perr;
-+static uint32_t diag_ios, diag_rst, diag_cfg57, diag_found, diag_cnt, diag_sda, diag_scl;
++static int diag_e4;
++static uint32_t diag_irq5d, diag_b0, diag_irq4;
++static uint8_t diag_pid[4];
 +static bool
 +touch_raphael_start(void)
 +{
@@ -503,26 +504,14 @@ index 03defe6..41d52a0 100644
 +		}
 +		touch_wait(200);
 +	}
-+	diag_derr = derr;
-+	diag_perr = perr;
 +	if (!st.dead && perr) {
-+		diag_ios = touch_rd(st.se, 0x908);
-+		diag_rst = touch_rd(st.gpio, TOUCH_GPIO_IO(b->reset));
-+		diag_cfg57 = touch_rd(st.gpio, TOUCH_GPIO_CFG(b->sda));
-+		diag_sda = touch_rd(st.gpio, TOUCH_GPIO_IO(b->sda));
-+		diag_scl = touch_rd(st.gpio, TOUCH_GPIO_IO(b->scl));
-+		diag_found = 0;
-+		diag_cnt = 0;
-+		for (uint8_t a = 0x08; a <= 0x77 && !st.dead; ++a) {
-+			uint8_t b1 = 0;
-+			(void)touch_read(a, 0x00, false, &b1, 1);
-+			if (!(st.irq_status & 0x400u)) {
-+				if (!diag_found) {
-+					diag_found = a;
-+				}
-+				diag_cnt++;
-+			}
-+		}
++		uint8_t b1 = 0, p4[4] = {0};
++		(void)touch_read(0x5d, 0x00, false, &b1, 1);
++		diag_irq5d = st.irq_status;
++		diag_b0 = b1;
++		diag_e4 = touch_read(0x5d, NOR_VERSION_REG + NOR_PID_OFF, true, p4, 4);
++		diag_irq4 = st.irq_status;
++		memcpy(diag_pid, p4, 4);
 +	}
 +	st.probing = false;
 +	if (st.dead || perr) {
@@ -574,9 +563,9 @@ index 03defe6..41d52a0 100644
 +	if (fail) {
 +		const struct touch_board *b = st.b;
 +		for (unsigned k = 0; ; ++k) {
-+			printf("=== TOUCH FAIL=%d[%u] irq=%#x ios=%#x rst=%#x c57=%#x hit=%#x(%u) sda=%#x scl=%#x ===\n",
-+			    fail, k, st.irq_status, diag_ios, diag_rst, diag_cfg57,
-+			    diag_found, diag_cnt, diag_sda, diag_scl);
++			printf("=== TOUCH FAIL=%d[%u] irq5d=%#x b0=%#x e4=%d irq4=%#x pid=%02x%02x%02x%02x ===\n",
++			    fail, k, diag_irq5d, diag_b0, diag_e4, diag_irq4,
++			    diag_pid[0], diag_pid[1], diag_pid[2], diag_pid[3]);
 +			touch_wait(1000);
 +		}
 +		goto out;
