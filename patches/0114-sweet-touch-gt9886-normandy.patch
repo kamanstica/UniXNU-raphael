@@ -134,7 +134,7 @@ index 03defe6..41d52a0 100644
  	int x[TOUCH_MAX], y[TOUCH_MAX];
  } st;
  static int touch_sleep_chan;
-@@ -136,35 +211,59 @@ touch_gpio(unsigned pin, unsigned mux, unsigned pull, unsigned drive, bool out,
+@@ -136,35 +211,63 @@ touch_gpio(unsigned pin, unsigned mux, unsigned pull, unsigned drive, bool out,
  static bool
  touch_clocks(void)
  {
@@ -164,26 +164,31 @@ index 03defe6..41d52a0 100644
 +		unsigned level;
 +		for (level = 0; level < 8u; ++level) {
 +			cfg = touch_rd(st.gcc, b->rcg + 0x1cu + 4u * level);
-+			if ((cfg & 0x371fu) == 1u) {
++			if ((cfg & 0x371eu) == 0u) {
 +				break;
 +			}
 +		}
 +		if (level == 8u) {
-+			printf("SWEET TOUCH: no DFS level is XO/1; forcing XO/1 (cfg0=%#x)\n",
-+			    touch_rd(st.gcc, b->rcg + 0x1cu));
++			printf("SWEET TOUCH: no DFS level is XO/1 (cfg0=%#x cfg1=%#x); disabling DFS\n",
++			    touch_rd(st.gcc, b->rcg + 0x1cu), touch_rd(st.gcc, b->rcg + 0x20u));
 -			return false;
-+			/* Force the RCG to XO parent 0, HID divider 1 (19.2 MHz). */
++			touch_wr(st.gcc, b->rcg + 0x14u, dfs & ~1u);
++			cfg = touch_rd(st.gcc, b->rcg + 4u);
 +			cfg = (cfg & ~(0x371fu | (1u << 20))) | 1u;
 +			touch_wr(st.gcc, b->rcg + 4u, cfg);
 +			touch_wr(st.gcc, b->rcg, touch_rd(st.gcc, b->rcg) | 1u);
 +			if (!touch_wait_clear(st.gcc, b->rcg, 1u)) {
-+				printf("SWEET TOUCH: RCG update timeout\n");
++				printf("SWEET TOUCH: RCG update timeout (rcg=%#x cfg=%#x dfs=%#x)\n",
++				    touch_rd(st.gcc, b->rcg), touch_rd(st.gcc, b->rcg + 4u),
++				    touch_rd(st.gcc, b->rcg + 0x14u));
 +				return false;
 +			}
 +			st.clk_sel = 0;
  		}
-+		st.clk_sel = level;
-+		printf("SWEET TOUCH: DFS level %u is XO/1\n", level);
++		else {
++			st.clk_sel = level;
++			printf("SWEET TOUCH: DFS level %u is XO/1 (cfg=%#x)\n", level, cfg);
++		}
  	} else {
  		/* XO parent 0, HID divider 1 => 19.2 MHz. No PLL or voltage change. */
  		cfg = (cfg & ~(0x371fu | (1u << 20))) | 1u;
