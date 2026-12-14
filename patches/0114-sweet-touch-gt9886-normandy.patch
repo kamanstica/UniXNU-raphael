@@ -451,7 +451,7 @@ index 03defe6..41d52a0 100644
  	}
  	touch_gpio(90, 0, 0, 0, true, true); /* board digital power enable */
  	touch_wait(10); /* conservative rail settling; not a DT timing value */
-@@ -605,17 +832,131 @@ touch_thread(void *arg, wait_result_t result)
+@@ -605,17 +832,138 @@ touch_thread(void *arg, wait_result_t result)
  	if (st.dead || goodix == fts) {
  		printf("SWEET TOUCH: no unique supported IC (goodix=%d fts=%d dead=%d); stopping\n",
  		    goodix, fts, st.dead);
@@ -492,10 +492,17 @@ index 03defe6..41d52a0 100644
 +	touch_gpio(b->reset, 0, 3, 3, true, true);
 +	touch_wait(10);
 +	touch_gpio(b->irq, 0, 3, 3, false, false);
-+	touch_wait(100);
++	touch_wait(350);
 +	st.probing = true;
-+	int derr = touch_nor_doze_off();
-+	int perr = touch_nor_probe();
++	int derr = 0, perr = 0;
++	for (unsigned retry = 0; retry < 5u && !st.dead; ++retry) {
++		derr = touch_nor_doze_off();
++		perr = touch_nor_probe();
++		if (!perr) {
++			break;
++		}
++		touch_wait(200);
++	}
 +	diag_derr = derr;
 +	diag_perr = perr;
 +	if (!st.dead && perr) {
