@@ -566,11 +566,11 @@ index 03defe6..41d52a0 100644
 +	}
 +	if (fail) {
 +		const struct touch_board *b = st.b;
-+		for (unsigned k = 0; k < 60u; ++k) {
++		for (unsigned k = 0; ; ++k) {
 +			printf("=== TOUCH FAIL=%d[%u] irq=%#x ios=%#x rst=%#x c57=%#x hit=%#x(%u) sda=%#x scl=%#x ===\n",
 +			    fail, k, st.irq_status, diag_ios, diag_rst, diag_cfg57,
 +			    diag_found, diag_cnt, diag_sda, diag_scl);
-+			touch_wait(2000);
++			touch_wait(1000);
 +		}
 +		goto out;
 +	}
