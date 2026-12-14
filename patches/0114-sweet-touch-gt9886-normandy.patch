@@ -451,7 +451,7 @@ index 03defe6..41d52a0 100644
  	}
  	touch_gpio(90, 0, 0, 0, true, true); /* board digital power enable */
  	touch_wait(10); /* conservative rail settling; not a DT timing value */
-@@ -605,17 +832,107 @@ touch_thread(void *arg, wait_result_t result)
+@@ -605,17 +832,129 @@ touch_thread(void *arg, wait_result_t result)
  	if (st.dead || goodix == fts) {
  		printf("SWEET TOUCH: no unique supported IC (goodix=%d fts=%d dead=%d); stopping\n",
  		    goodix, fts, st.dead);
@@ -464,6 +464,7 @@ index 03defe6..41d52a0 100644
 +	return true;
 +}
 +
++static int diag_derr, diag_perr, diag_derr2, diag_perr2;
 +static bool
 +touch_raphael_start(void)
 +{
@@ -492,6 +493,27 @@ index 03defe6..41d52a0 100644
 +	st.probing = true;
 +	int derr = touch_nor_doze_off();
 +	int perr = touch_nor_probe();
++	diag_derr = derr;
++	diag_perr = perr;
++	if (!st.dead && perr) {
++		uint32_t dfs = touch_rd(st.gcc, b->rcg + 0x14u);
++		touch_wr(st.gcc, b->rcg + 0x14u, dfs & ~1u);
++		uint32_t cfg = touch_rd(st.gcc, b->rcg + 4u);
++		cfg = (cfg & ~(0x371fu | (1u << 20))) | 1u;
++		touch_wr(st.gcc, b->rcg + 4u, cfg);
++		touch_wr(st.gcc, b->rcg, touch_rd(st.gcc, b->rcg) | 1u);
++		(void)touch_wait_clear(st.gcc, b->rcg, 1u);
++		st.clk_sel = 0;
++		(void)touch_se_init();
++		touch_gpio(b->reset, 0, 3, 7, true, false);
++		touch_wait(2);
++		touch_gpio(b->reset, 0, 3, 7, true, true);
++		touch_wait(300);
++		derr = touch_nor_doze_off();
++		perr = touch_nor_probe();
++		diag_derr2 = derr;
++		diag_perr2 = perr;
++	}
 +	st.probing = false;
 +	if (st.dead || perr) {
 +		printf("SWEET TOUCH: no GT9886 Normandy at 0x5d (doze=%d probe=%d dead=%d); stopping\n",
@@ -542,10 +564,10 @@ index 03defe6..41d52a0 100644
 +	if (fail) {
 +		const struct touch_board *b = st.b;
 +		for (unsigned k = 0; k < 60u; ++k) {
-+			printf("=== TOUCH FAIL=%d[%u] vote=%#x rcg=%#x cfg=%#x dfs=%#x sel=%u fw=%#x st=%#x dead=%d ===\n",
-+			    fail, k, touch_rd(st.gcc, b->gcc_vote), touch_rd(st.gcc, b->rcg),
-+			    touch_rd(st.gcc, b->rcg + 4u), touch_rd(st.gcc, b->rcg + 0x14u),
-+			    st.clk_sel, touch_rd(st.se, SE_FW), touch_rd(st.se, SE_STATUS), st.dead);
++			printf("=== TOUCH FAIL=%d[%u] dfsr0=%#x cfg=%#x dfs=%#x d1=%d p1=%d d2=%d p2=%d irq=%#x ===\n",
++			    fail, k, touch_rd(st.gcc, b->rcg + 0x1cu), touch_rd(st.gcc, b->rcg + 4u),
++			    touch_rd(st.gcc, b->rcg + 0x14u), diag_derr, diag_perr,
++			    diag_derr2, diag_perr2, st.irq_status);
 +			touch_wait(2000);
 +		}
 +		goto out;
